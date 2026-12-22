@@ -9,6 +9,8 @@ failover decide which backend serves each request. Configurations reload live
 on SIGHUP. The gateway routes; it never manages model lifetimes - backends and
 users own loading, unloading, and snapshots.
 
+![Failover demo: the gateway skips a down backend and serves the request from a live one](docs/assets/failover-demo.gif)
+
 ```text
 OpenAI-compatible client (e.g. OpenCode)
        |
@@ -19,6 +21,53 @@ reallms-gateway :8083          (this repo)
        +-- destination B: bare OpenAI-compatible server
        +-- opencode providers (baked in as destinations)
 ```
+
+## Try it
+
+See the gateway answer in under a minute. You do not need a real backend for
+this first look: the gateway lists the models you seed in the config.
+
+1. **Install** (Python 3.12+):
+
+   ```bash
+   git clone https://github.com/JPPhoto/reallms-gateway.git
+   cd reallms-gateway
+   uv venv --python 3.12 .venv
+   uv pip install --python .venv/bin/python .
+   ```
+
+2. **Create `config.toml`** with one destination:
+
+   ```toml
+   [gateway]
+   port = 8083
+
+   [gateway.destinations."demo"]
+   base_url = "http://127.0.0.1:8080"
+   models = ["demo-model"]
+   ```
+
+3. **Start it**, then in another terminal ask for the model list:
+
+   ```bash
+   .venv/bin/reallms-gateway --config config.toml
+   ```
+
+   ```bash
+   curl -s http://127.0.0.1:8083/v1/models
+   ```
+
+   You should see a list containing `demo-model`:
+
+   ```json
+   {"object": "list", "data": [{"id": "demo-model", "object": "model",
+     "created": 0, "owned_by": "reallms-gateway"}]}
+   ```
+
+That is the whole gateway face. To actually generate, point `base_url` at a
+real OpenAI-compatible backend (a llama.cpp router, any inference server) and
+send `POST /v1/chat/completions`. Add `[gateway.model_groups]` to present
+friendly names instead of the backend's raw model IDs.
 
 ## What it does
 
@@ -71,6 +120,15 @@ reallms-gateway :8083          (this repo)
 - Destinations are plain OpenAI-compatible servers (a llama.cpp router, any
   other inference server, or a provider baked in from an opencode config).
   No special build flags or slot-save paths are required of them.
+
+### Platform support
+
+The gateway is a plain Python 3.12+ service built on FastAPI, Uvicorn, and
+HTTPX, with no OS-specific code paths. Live config reload uses SIGHUP, a Unix
+signal with no Windows equivalent and no fallback - on Windows a config change
+requires a restart. The Docker deployment assumes a Linux container (on
+Windows/macOS that is Docker Desktop's Linux VM). Windows support is not
+formally tested; if you run the gateway there, please report what you find.
 
 ## Installation
 

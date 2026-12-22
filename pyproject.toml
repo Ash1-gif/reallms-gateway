@@ -1,6 +1,6 @@
 [project]
 name = "reallms-gateway"
-version = "1.0.1"
+version = "1.0.2"
 description = "OpenAI-compatible gateway for multiple LLM backends with policy-based selection and failover"
 license = "MIT"
 readme = "README.md"
@@ -10,7 +10,7 @@ keywords = ["openai", "gateway", "llm", "proxy", "llama.cpp"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "Operating System :: OS Independent",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3.12",
     "Topic :: Internet :: WWW/HTTP",
 ]
