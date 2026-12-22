@@ -1,0 +1,47 @@
+[project]
+name = "reallms-gateway"
+version = "1.0.0"
+description = "OpenAI-compatible gateway for multiple LLM backends with policy-based selection and failover"
+license = "MIT"
+readme = "README.md"
+requires-python = ">=3.12"
+authors = [{ name = "JPPhoto" }]
+keywords = ["openai", "gateway", "llm", "proxy", "llama.cpp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Internet :: WWW/HTTP",
+]
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+]
+
+[project.scripts]
+reallms-gateway = "reallms_gateway.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/JPPhoto/reallms-gateway"
+Repository = "https://github.com/JPPhoto/reallms-gateway"
+Issues = "https://github.com/JPPhoto/reallms-gateway/issues"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/reallms_gateway"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

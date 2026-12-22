@@ -1,0 +1,38 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install -e ".[dev]"
+
+      - name: Test suite
+        run: python -m pytest -q
+
+      - name: Trailing-newline gate (POSIX text files)
+        run: |
+          bad=$(git ls-files | while IFS= read -r f; do
+            if [ -n "$(tail -c 1 "$f")" ]; then echo "$f"; fi
+          done)
+          if [ -n "$bad" ]; then
+            echo "Missing trailing newline at EOF:"
+            echo "$bad"
+            exit 1
+          fi
+
+      # NOTE: jscpd exits 0 even when clones are found unless --exit-code is
+      # passed (verified locally: clone-case exit 1 with flag, 0 without).
+      - name: Copy-paste gate
+        run: npx --yes jscpd@5.4.3 src tests --min-tokens 50 --exit-code

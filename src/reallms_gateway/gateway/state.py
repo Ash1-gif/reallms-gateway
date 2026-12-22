@@ -1,0 +1,75 @@
+"""Request-path state holder: the atomic swap mechanism.
+
+The gateway request path must read the CURRENT state per request so a
+SIGHUP reload can replace destinations, model groups, credentials and
+strategy instances without a restart. ``AppState`` is the mutable box
+the app captures; ``GatewayState`` is the immutable snapshot it points
+at. A reload swaps by REBINDING ``AppState.current`` in ONE assignment
+with no await around it - atomic by single-event-loop discipline: no
+other coroutine can observe a half-swapped state.
+
+Lifecycle bookkeeping lives on the box, not the snapshot:
+``scheduler_started`` lets the app lifespan and the reload coordinate
+the probe scheduler's running state across swaps (the reload stops the
+old scheduler and starts the replacement only when the previous one
+was running). ``shutting_down`` is set by the lifespan finally BEFORE
+it stops the scheduler: a reload whose local ``was_started`` is stale
+(resumed after shutdown began) skips starting the replacement - no
+probe tasks spawn post-shutdown. ``on_sighup`` is the signal handler
+the lifespan registers on the serving loop (None = no SIGHUP wiring).
+
+No I/O here: pure state shapes. The rebuild/swap machinery lives in
+the assembly (``reallms_gateway.__main__``).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Callable, Mapping
+
+from reallms_gateway.gateway.policy import RoutingPolicy
+from reallms_gateway.gateway.probe import ProbeScheduler
+from reallms_gateway.gateway.registry import DestinationRegistry
+
+
+@dataclass(frozen=True)
+class GatewayState:
+    """One immutable request-path state snapshot.
+
+    Every field is read PER REQUEST by the app (the holder makes the
+    reads current). The mappings are copies - the holder never
+    re-shares the caller's dicts. ``scheduler`` is the current probe
+    scheduler (None keeps the lifespan inert); the scheduler itself is
+    rebuilt by a reload (probe history resets - neutral start) and its
+    running state is preserved by the box-level ``scheduler_started``
+    flag."""
+
+    registry: DestinationRegistry
+    groups: Mapping[str, str]
+    degradation_policy: str
+    # The credential surface is repr/str-excluded (the Config
+    # discipline: secrets never appear in debug output).
+    global_api_key: str | None = field(repr=False)
+    model_keys: Mapping[str, str] = field(repr=False)
+    selection_policy: RoutingPolicy | None
+    selection_policy_overrides: Mapping[str, RoutingPolicy]
+    # Host-header defense switch: False disables the unauthenticated-
+    # mode Host check (bridge deployments where the published Host can
+    # never match the socket's address). Fail-safe default: True.
+    host_check: bool = True
+    scheduler: ProbeScheduler | None = None
+
+
+@dataclass
+class AppState:
+    """Mutable state box: the app captures THIS; a reload rebinds
+    ``current`` in one assignment (atomic swap). ``on_sighup`` is
+    the SIGHUP handler the app lifespan registers on the serving loop
+    (None = no wiring). ``scheduler_started`` tracks whether the
+    current probe scheduler is running (lifespan/reload coordination;
+    the reload preserves it across swaps)."""
+
+    current: GatewayState
+    on_sighup: Callable[[], None] | None = None
+    scheduler_started: bool = False
+    shutting_down: bool = False

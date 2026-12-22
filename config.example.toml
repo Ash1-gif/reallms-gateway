@@ -1,0 +1,84 @@
+# reallms-gateway example configuration.
+# Copy to config.toml and adjust. Paths relative to this file are resolved
+# against the config file's directory, not the CWD.
+#
+# The gateway is the single mode: ONE [gateway] section
+# carries everything; any other section is a startup error. Backends and
+# users own model lifetimes - the gateway routes; it never
+# loads/unloads/saves/restores.
+# Full schema: README.md.
+
+[gateway]
+host = "127.0.0.1"
+port = 8083
+max_request_mib = 16
+# Bound for reading a client request body (slowloris defense);
+# expiry is a specific 408. Must be positive.
+body_read_timeout_seconds = 30
+# Timeouts: failover-friendly connect + generous inference read
+# (per-read for streaming).
+connect_timeout_seconds = 5.0
+inference_read_timeout_seconds = 7200.0
+# Probe knobs (advisory only - real requests are never gated by
+# probe state). Two-speed probing: a relaxed heartbeat over ALL
+# candidates + a request-driven top-up of the candidates serving the
+# requested model (stale-after gate); in-flight dedup + request-success
+# promotion.
+probe_timeout_seconds = 5.0
+heartbeat_interval_seconds = 300.0
+stale_after_seconds = 60.0
+# Degradation: "hide" (default) omits all-probed-down entries from
+# /v1/models (chat still attempted); "error" fails chat fast with 503.
+degradation_policy = "hide"
+# Selection strategy: precedence (default; declared order
+# verbatim), largest-context (context-hint sort; degrades to precedence
+# without hints), round-robin (rotates within the non-demoted subset;
+# state per model-group / override name - pass-through IDs without an
+# override share ONE global rotation instance;
+# in-memory, resets on reload/restart).
+selection_policy = "precedence"
+# Unauthenticated-mode Host-header defense (DNS-rebinding guard):
+# a foreign Host gets a 403. Docker bridge port publishing hides the
+# host address from the container socket, so the connected-address
+# match can never hit - a bridge deployment on a firewall-protected
+# LAN sets this false. Keyed mode is unaffected.
+# host_check = true
+
+# Per-presented-model strategy override: REPLACES the global default
+# for its presented name (a [gateway.model_groups] key or a
+# pass-through ID).
+[gateway.selection_policy_overrides]
+# "qwen4" = "round-robin"
+
+# Presented name -> destination model-ID pattern. Glob by default
+# (case-insensitive, anchored; * is the wildcard); a "regex:" prefix
+# uses a raw regex. First match wins; unmapped IDs pass through.
+[gateway.model_groups]
+"qwen4" = "qwen4*"
+
+# Declared destinations. Destinations are UNIFORM OpenAI-compatible
+# endpoints (no backend-specific adapter or cache surface). Lower
+# priority sorts earlier; candidates without priority come after, in
+# declaration order.
+[gateway.destinations."router"]
+base_url = "http://127.0.0.1:8080"
+priority = 0
+# api_key_file = "dest-api-key.txt"        # optional per-destination key
+# Seed the known model set (the --merge-opencode-config BAKE writes
+# this key; a successful probe replaces it - probing stays
+# authoritative):
+# models = ["Qwen4-35B-A3B"]
+
+# Upstream credential surface (client-facing keys). OPTIONAL for
+# every bind: an exposed bind
+# (unspecified 0.0.0.0/::, public IP literal, non-loopback hostname)
+# logs a startup WARNING regardless of api_key_file (the key is the
+# mitigation, not a condition); loopback and private LAN literals stay
+# silent. A model_keys override REPLACES the
+# global key for its presented model; /v1/models is gated by the global
+# key only.
+[gateway.upstream]
+# api_key_file = "upstream-api-key.txt"
+#
+# [gateway.upstream.model_keys]
+# "qwen4" = "qwen4-upstream-key.txt"

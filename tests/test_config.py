@@ -1,0 +1,334 @@
+"""Config tests: the single ``[gateway]`` surface.
+
+Only the ``[gateway]`` section is accepted: any other section (e.g.
+``[proxy]``, ``[cache]``, ``[models]``) must be rejected as unknown,
+and the listen/body knobs live inside ``[gateway]``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from reallms_gateway.config import Config, ConfigError, load_config
+
+MINIMAL = """
+[gateway]
+"""
+
+
+def write(tmp_path: Path, text: str = MINIMAL, *, keys: bool = True) -> Path:
+    if keys:
+        (tmp_path / "upstream-key.txt").write_text(
+            "\n  upstream-secret-1  \n\nsecond-not-used\n")
+    path = tmp_path / "config.toml"
+    path.write_text(text)
+    return path
+
+
+def test_minimal_gateway_section_only(tmp_path):
+    config = load_config(write(tmp_path))
+    assert config.host == "127.0.0.1"
+    assert config.port == 8083
+    assert config.max_request_bytes == 16 * 1024 * 1024
+    assert config.body_read_timeout_seconds == 30.0
+    assert config.model_groups == {}
+    assert config.destinations == {}
+    assert config.gateway_connect_timeout_seconds == 5.0
+    assert config.gateway_inference_read_timeout_seconds == 7200.0
+    assert config.gateway_probe_timeout_seconds == 5.0
+    assert config.gateway_heartbeat_interval_seconds == 300.0
+    assert config.gateway_stale_after_seconds == 60.0
+    assert config.gateway_degradation_policy == "hide"
+    assert config.gateway_selection_policy == "precedence"
+    assert config.gateway_selection_policy_overrides == {}
+    assert config.gateway_upstream_api_key is None
+    assert config.gateway_model_keys == {}
+
+
+def test_gateway_section_is_required(tmp_path):
+    with pytest.raises(ConfigError, match="gateway"):
+        load_config(write(tmp_path, ""))
+
+
+@pytest.mark.parametrize("section", ["proxy", "cache", "models"])
+def test_other_sections_are_rejected_as_unknown(tmp_path, section):
+    text = MINIMAL + f"\n[{section}]\nx = 1\n"
+    with pytest.raises(ConfigError, match="unknown section"):
+        load_config(write(tmp_path, text))
+
+
+def test_host_and_port_are_honored(tmp_path):
+    text = MINIMAL + '\nhost = "localhost"\nport = 9999\n'
+    config = load_config(write(tmp_path, text))
+    assert config.host == "localhost"
+    assert config.port == 9999
+
+
+def test_port_range_is_validated(tmp_path):
+    for bad in ("0", "70000"):
+        text = MINIMAL.replace("[gateway]", f"[gateway]\nport = {bad}")
+        with pytest.raises(ConfigError, match="port"):
+            load_config(write(tmp_path, text))
+
+
+def test_non_loopback_bind_is_keyless_and_warns(tmp_path, caplog):
+    # The upstream key is optional for ALL binds, and an exposed bind
+    # logs a startup WARNING instead of failing.
+    text = MINIMAL + '\nhost = "0.0.0.0"\n'
+    config = load_config(write(tmp_path, text, keys=False))
+    assert config.gateway_upstream_api_key is None
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelname == "WARNING"]
+    assert any("0.0.0.0" in message for message in warnings)
+    # A configured key is still read exactly as before.
+    text_with_key = text + ('\n[gateway.upstream]\n'
+                            'api_key_file = "upstream-key.txt"\n')
+    config = load_config(write(tmp_path, text_with_key))
+    assert config.gateway_upstream_api_key == "upstream-secret-1"
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "8.8.8.8", "myhost"])
+def test_exposed_bind_logs_startup_warning(tmp_path, caplog, host):
+    # Exposed binds (unspecified 0.0.0.0/::, public IP literals,
+    # non-loopback hostnames - privacy not provable without DNS) warn at
+    # load time; the warning names the host.
+    text = MINIMAL + f'\nhost = "{host}"\n'
+    config = load_config(write(tmp_path, text, keys=False))
+    assert config.host == host
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelname == "WARNING"]
+    assert any(host in message for message in warnings)
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost",
+                                  "192.168.1.50", "10.1.2.3",
+                                  "169.254.10.20"])
+def test_local_bind_logs_no_warning(tmp_path, caplog, host):
+    # Loopback, private (RFC1918), and link-local literals stay
+    # SILENT - a private-LAN bind must not warn.
+    text = MINIMAL + f'\nhost = "{host}"\n'
+    config = load_config(write(tmp_path, text, keys=False))
+    assert config.host == host
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_upstream_key_file_missing_is_config_error(tmp_path):
+    text = MINIMAL + '\n[gateway.upstream]\napi_key_file = "nope.txt"\n'
+    with pytest.raises(ConfigError, match="nope"):
+        load_config(write(tmp_path, text, keys=False))
+
+
+def test_upstream_inline_key_is_rejected(tmp_path):
+    text = MINIMAL + '\n[gateway.upstream]\napi_key = "inline"\n'
+    with pytest.raises(ConfigError, match="api_key"):
+        load_config(write(tmp_path, text))
+
+
+def test_secrets_absent_from_repr(tmp_path):
+    text = MINIMAL + '\n[gateway.upstream]\napi_key_file = "upstream-key.txt"\n'
+    config = load_config(write(tmp_path, text))
+    assert config.gateway_upstream_api_key == "upstream-secret-1"
+    assert "upstream-secret-1" not in repr(config)
+
+
+def test_destinations_surface(tmp_path):
+    (tmp_path / "dest-key.txt").write_text("dest-secret\n")
+    text = MINIMAL + """
+[gateway.destinations.main]
+base_url = "http://dest.invalid:8080"
+priority = 2
+api_key_file = "dest-key.txt"
+"""
+    config = load_config(write(tmp_path, text, keys=False))
+    dest = config.destinations["main"]
+    assert dest.base_url == "http://dest.invalid:8080"
+    assert dest.priority == 2
+    assert dest.api_key_file == tmp_path / "dest-key.txt"
+
+
+def test_destination_models_key_accepted(tmp_path):
+    text = MINIMAL + """
+[gateway.destinations.main]
+base_url = "http://dest.invalid:8080"
+models = ["m1", "m2"]
+"""
+    config = load_config(write(tmp_path, text, keys=False))
+    assert config.destinations["main"].models == ("m1", "m2")
+
+
+def test_destination_models_default_and_empty_list(tmp_path):
+    # No models key -> (); an empty list is valid and seeds nothing.
+    text = MINIMAL + (
+        '\n[gateway.destinations.main]\nbase_url = "http://d.invalid:1"\n'
+        '\n[gateway.destinations.empty]\nbase_url = "http://e.invalid:1"\n'
+        'models = []\n')
+    config = load_config(write(tmp_path, text, keys=False))
+    assert config.destinations["main"].models == ()
+    assert config.destinations["empty"].models == ()
+
+
+def test_destination_models_non_list_rejected(tmp_path):
+    text = MINIMAL + (
+        '\n[gateway.destinations.main]\nbase_url = "http://d.invalid:1"\n'
+        'models = "m1"\n')
+    with pytest.raises(ConfigError, match="models"):
+        load_config(write(tmp_path, text, keys=False))
+
+
+def test_destination_models_empty_string_element_rejected(tmp_path):
+    text = MINIMAL + (
+        '\n[gateway.destinations.main]\nbase_url = "http://d.invalid:1"\n'
+        'models = ["", "m1"]\n')
+    with pytest.raises(ConfigError, match="models"):
+        load_config(write(tmp_path, text, keys=False))
+
+
+def test_destination_models_non_string_element_rejected(tmp_path):
+    text = MINIMAL + (
+        '\n[gateway.destinations.main]\nbase_url = "http://d.invalid:1"\n'
+        'models = ["m1", 5]\n')
+    with pytest.raises(ConfigError, match="models"):
+        load_config(write(tmp_path, text, keys=False))
+
+
+def test_destination_base_url_is_required(tmp_path):
+    text = MINIMAL + '\n[gateway.destinations.main]\npriority = 1\n'
+    with pytest.raises(ConfigError, match="base_url"):
+        load_config(write(tmp_path, text))
+
+
+def test_destination_bad_base_url_is_config_error(tmp_path):
+    for bad in ("ftp://x:1", "http://", "http://h:1/path",
+                "http://user:pw@h:1"):
+        text = MINIMAL + \
+            f'\n[gateway.destinations.main]\nbase_url = "{bad}"\n'
+        with pytest.raises(ConfigError, match="base_url"):
+            load_config(write(tmp_path, text))
+
+
+def test_destination_lifecycle_options_are_rejected(tmp_path):
+    for option in ('adapter = "llama.cpp"', 'cache_directory = "cache"',
+                   'lock_file = ".lock"'):
+        text = MINIMAL + \
+            '\n[gateway.destinations.main]\nbase_url = "http://h:1"\n' + \
+            option + "\n"
+        with pytest.raises(ConfigError, match="unknown option"):
+            load_config(write(tmp_path, text))
+
+
+def test_unknown_option_in_gateway_is_config_error(tmp_path):
+    text = MINIMAL.replace("[gateway]", "[gateway]\nportt = 1")
+    with pytest.raises(ConfigError, match="portt"):
+        load_config(write(tmp_path, text))
+
+
+def test_unknown_section_is_config_error(tmp_path):
+    with pytest.raises(ConfigError, match="extra"):
+        load_config(write(tmp_path, MINIMAL + "\n[extra]\nx = 1\n"))
+
+
+def test_missing_file_is_config_error(tmp_path):
+    with pytest.raises(ConfigError, match="not found"):
+        load_config(tmp_path / "nope.toml")
+
+
+def test_malformed_toml_is_config_error(tmp_path):
+    with pytest.raises(ConfigError, match="line 1"):
+        load_config(write(tmp_path, "[gateway\nhost=1"))
+
+
+def test_max_request_mib_knob(tmp_path):
+    text = MINIMAL.replace("[gateway]",
+                           "[gateway]\nmax_request_mib = 2")
+    assert (load_config(write(tmp_path, text)).max_request_bytes
+            == 2 * 1024 * 1024)
+    for bad in ("0", "-1"):
+        text = MINIMAL.replace("[gateway]",
+                               f"[gateway]\nmax_request_mib = {bad}")
+        with pytest.raises(ConfigError, match="max_request_mib"):
+            load_config(write(tmp_path, text))
+
+
+def test_body_read_timeout_knob(tmp_path):
+    text = MINIMAL.replace("[gateway]",
+                           "[gateway]\nbody_read_timeout_seconds = 5")
+    assert load_config(write(tmp_path, text)).body_read_timeout_seconds == 5.0
+    zero = MINIMAL.replace("[gateway]",
+                           "[gateway]\nbody_read_timeout_seconds = 0")
+    with pytest.raises(ConfigError, match="must be > 0"):
+        load_config(write(tmp_path, zero))
+
+
+@pytest.mark.parametrize("key,value", [
+    ("max_request_mib", "inf"),  # inf * _MIB -> int() OverflowError
+    ("max_request_mib", "nan"),
+    ("connect_timeout_seconds", "inf"),
+    ("body_read_timeout_seconds", "inf"),
+    ("heartbeat_interval_seconds", "inf"),
+    ("stale_after_seconds", "inf"),
+    ("stale_after_seconds", "nan"),
+])
+def test_non_finite_numbers_are_config_errors(tmp_path, key, value):
+    # TOML inf/nan slip past the gt/ge checks (inf > 0 is
+    # True) and later crash an int()/float() conversion instead of a
+    # clean ConfigError - reject non-finite values at validation
+    text = MINIMAL.replace("[gateway]", f"[gateway]\n{key} = {value}")
+    with pytest.raises(ConfigError, match=key):
+        load_config(write(tmp_path, text))
+
+
+def test_host_check_knob(tmp_path):
+    # host_check: TOML boolean, default True.
+    text = MINIMAL + "\nhost_check = false\n"
+    assert load_config(write(tmp_path, text)).gateway_host_check is False
+    text = MINIMAL + "\nhost_check = true\n"
+    assert load_config(write(tmp_path, text)).gateway_host_check is True
+    # default (absent) -> True
+    assert load_config(write(tmp_path)).gateway_host_check is True
+
+
+@pytest.mark.parametrize("value", ['"false"', "0", "1"])
+def test_host_check_non_boolean_rejected(tmp_path, value):
+    # TOML booleans are true/false only: strings and integers are
+    # refused, the message names the option.
+    text = MINIMAL + f"\nhost_check = {value}\n"
+    with pytest.raises(ConfigError, match="must be a boolean"):
+        load_config(write(tmp_path, text))
+
+
+def test_host_check_false_logs_warning(tmp_path, caplog):
+    # Turning the Host-header defense off is an explicit decision:
+    # load logs a WARNING (startup AND SIGHUP reload both load).
+    text = MINIMAL + "\nhost_check = false\n"
+    load_config(write(tmp_path, text))
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelname == "WARNING"]
+    assert any("host_check" in message for message in warnings)
+
+
+def test_host_check_default_logs_no_warning(tmp_path, caplog):
+    # The default (True) stays silent: no host_check warning.
+    load_config(write(tmp_path))
+    assert not [r for r in caplog.records
+                if r.levelname == "WARNING"
+                and "host_check" in r.getMessage()]
+
+
+def test_full_example_config_loads(tmp_path):
+    """The shipped example config must stay valid (all knobs parse)."""
+    example = Path(__file__).resolve().parents[1] / "config.example.toml"
+    text = example.read_text()
+    (tmp_path / "upstream-api-key.txt").write_text("upstream\n")
+    text = text.replace(
+        '# api_key_file = "upstream-api-key.txt"',
+        'api_key_file = "upstream-api-key.txt"')
+    path = tmp_path / "config.toml"
+    path.write_text(text)
+    config = load_config(path)
+    assert config.host == "127.0.0.1"
+    assert config.port == 8083
+    assert config.max_request_bytes == 16 * 1024 * 1024
+    assert config.body_read_timeout_seconds == 30.0
+    assert config.gateway_upstream_api_key == "upstream"
