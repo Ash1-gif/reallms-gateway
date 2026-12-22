@@ -24,6 +24,9 @@ jobs:
       - name: Trailing-newline gate (POSIX text files)
         run: |
           bad=$(git ls-files | while IFS= read -r f; do
+            # Binary files are exempt - the gate covers text files.
+            # grep -I never matches binary files (NUL byte present).
+            grep -Iq . "$f" || continue
             if [ -n "$(tail -c 1 "$f")" ]; then echo "$f"; fi
           done)
           if [ -n "$bad" ]; then
